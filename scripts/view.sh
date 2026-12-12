@@ -3,7 +3,8 @@
 #
 # usage: scripts/view.sh [SEED] [GENERATIONS] [SNAPSHOT_EVERY]
 #   defaults: seed 1, 300 generations (the colonization phase), a snapshot every 10 steps.
-# env:   PORT=8000 (first free port from here is used), NO_SIM=1 to reuse existing snapshots,
+# env:   VIEWER=primer for the Primer-style blob viewer (viewer/primer.html),
+#        PORT=8000 (first free port from here is used), NO_SIM=1 to reuse existing snapshots,
 #        NO_OPEN=1 to not launch a browser.
 # Output goes to output/seed<SEED>-view/. Ctrl-C stops the server.
 set -euo pipefail
@@ -24,7 +25,9 @@ while ! python3 -c "import socket,sys; s=socket.socket(); s.bind(('127.0.0.1', i
   PORT=$((PORT + 1))
 done
 
-URL="http://127.0.0.1:${PORT}/viewer/?run=${RUN}"
+PAGE=""
+[[ "${VIEWER:-}" == "primer" ]] && PAGE="primer.html"
+URL="http://127.0.0.1:${PORT}/viewer/${PAGE}?run=${RUN}"
 python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1 &
 SERVER=$!
 trap 'kill "$SERVER" 2>/dev/null' EXIT INT TERM

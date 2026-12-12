@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>evo-sim · Primer-style viewer</title>
+<meta name="claude:search" content="A 3D viewer for a digital evolution simulation, styled like a Primer explainer video. Round blobs with big eyes hop around a stage that runs from cold to hot, eat food berries, are born and die; their color shows which temperature they are adapted to. You can play, scrub the timeline, change speed and follow a single blob with the camera.">
+<!--
+  Primer-style viewer for evo-sim snapshots.
+  Repo use: serve the repo root and open /viewer/primer.html?run=output/<run-dir>
+            (VIEWER=primer scripts/view.sh does this).
+  URL params: run=<dir with snapshots/>, sample=K (show 1 in K organisms, default 100),
+              at=<snapshot index>, paused=1, cam=follow
+  Without ?run= it loads ./data.json (a baked, already-sampled run; see scripts/bake_primer.py).
+-->
+<style>
+  :root { --ink:#1d2433; --ink2:#5b6475; --panel:rgba(255,255,255,.86); --accent:#3d7fe0; }
+  * { box-sizing:border-box; min-width:0; }
+  html, body { margin:0; height:100%; overflow:hidden; background:#d9ecf7; color:var(--ink);
+    font:15px/1.4 "Nunito", system-ui, sans-serif; }
+  #app { position:fixed; inset:0; }
+  .panel { position:fixed; background:var(--panel); border-radius:16px; padding:12px 16px;
+    box-shadow:0 6px 24px rgba(30,50,80,.12); backdrop-filter:blur(6px); }
+  #hud { top:16px; left:16px; }
+  #hud small { display:block; color:var(--ink2); font-size:13px; font-weight:700; }
+  #gen { font-size:46px; font-weight:900; line-height:1; font-variant-numeric:tabular-nums; }
+  #meta { color:var(--ink2); font-size:13px; margin-top:4px; font-variant-numeric:tabular-nums; }
+  #bar { left:50%; bottom:16px; transform:translateX(-50%); width:min(760px, calc(100% - 32px));
+    display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; }
+  button { font:inherit; font-weight:800; border:0; border-radius:999px; padding:10px 16px; min-height:44px;
+    background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:#e8eef6; color:var(--ink); }
+  button:focus-visible, input:focus-visible { outline:3px solid var(--ink); outline-offset:2px; }
+  label { display:flex; flex-direction:column; font-size:12px; font-weight:700; color:var(--ink2); }
+  #tl-wrap { flex:1 1 220px; } #sp-wrap { flex:0 1 140px; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  #legend { top:16px; right:16px; width:250px; font-size:13px; }
+  #legend .grad { height:12px; border-radius:6px; margin:6px 0 3px; }
+  #legend .ticks { display:flex; justify-content:space-between; color:var(--ink2); font-size:12px; }
+  #legend p { margin:8px 0 0; color:var(--ink2); }
+  #follow { top:130px; left:16px; font-size:13px; font-weight:700; }
+  #msg { top:50%; left:50%; transform:translate(-50%,-50%); max-width:520px; font-size:15px; }
+  #msg code { background:#eef1f5; padding:1px 5px; border-radius:4px; }
+  @media (max-width:700px) { #legend { display:none; } #gen { font-size:34px; } #follow { top:110px; } }
+  @media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="hud" class="panel">
+  <small>generation</small>
+  <div id="gen">–</div>
+  <div id="meta">loading…</div>
+</div>
+
+<div id="follow" class="panel" hidden></div>
+
+<div id="legend" class="panel">
+  <b>Blob color: the temperature it's built for</b>
+  <div class="grad" id="grad"></div>
+  <div class="ticks"><span>cold</span><span>hot</span></div>
+  <p>The ground uses the same colors for the actual temperature, cold on the left, hot on the right.
+     A blob that matches its ground is well adapted. Green berries are food.</p>
+  <p id="sampnote"></p>
+</div>
+
+<div id="bar" class="panel">
+  <button id="play" type="button">Pause</button>
+  <label id="sp-wrap">speed <input id="speed" type="range" min="0" max="100" value="45" aria-label="playback speed"></label>
+  <label id="tl-wrap">timeline <input id="timeline" type="range" min="0" max="0" value="0" aria-label="timeline"></label>
+  <button id="cam" type="button" class="ghost">Follow a blob</button>
+  <button id="food" type="button" class="ghost">Food: on</button>
+</div>
+
+<div id="msg" class="panel" hidden></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+function fail(html) { const m = $('msg'); m.innerHTML = html; m.hidden = false; }
+
+// ------------------------------------------------------------ hashing (same as the main viewer)
+function hash(id) {
+  let h = (id * 2654435761) >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; h ^= h >>> 13; return h >>> 0;
+}
+const sampleHash = (id) => hash((id ^ 0x9e3779b9) >>> 0);
+const rand01 = (id, k) => ((hash((id + k * 7919) >>> 0) & 0xffff) / 0xffff);
+
+// ------------------------------------------------------------ data: live run (?run=) or baked data.json
+let meta, getSnap, nSnaps;
+const RUN = params.get('run');
+try {
+  if (RUN) {
+    const base = new URL('/' + RUN.replace(/^\/+|\/+$/g, '') + '/snapshots/', location.origin).href;
+    const idx = await (await fetch(base + 'index.json', { cache: 'no-store' })).json();
+    const K = Math.max(1, +(params.get('sample') || 100));
+    meta = { width: idx.width, height: idx.height, every: idx.every, temp: idx.temp, K, steps: idx.steps };
+    const cache = new Map();
+    getSnap = (i) => {
+      if (!cache.has(i)) {
+        const name = 's' + String(idx.steps[i]).padStart(7, '0') + '.json';
+        cache.set(i, fetch(base + name).then((r) => r.json()).then((s) => {
+          const keep = [];
+          for (let k = 0; k < s.id.length; k++) if (sampleHash(s.id[k]) % K === 0) keep.push(k);
+          const pick = (a) => keep.map((k) => a[k]);
+          const food = new Float32Array(s.resource.length);
+          for (let c = 0; c < food.length; c++) food[c] = Math.min(1, s.resource[c] / idx.resource_max);
+          return finish({ step: s.step, gen: s.generation, pop: s.pop, id: pick(s.id), x: pick(s.x), y: pick(s.y),
+            opt: pick(s.opt), energy: pick(s.energy), food });
+        }));
+        for (const k of [...cache.keys()]) if (k < i - 4 || k > i + 16) cache.delete(k);
+      }
+      return cache.get(i);
+    };
+    nSnaps = idx.steps.length;
+  } else {
+    $('meta').textContent = 'loading data…';
+    const r = await fetch('data.json');
+    if (!r.ok) throw new Error('data.json ' + r.status);
+    const d = await r.json();
+    meta = d;
+    const snaps = d.snaps.map((s) => {
+      const food = new Float32Array(s.res.length);
+      for (let c = 0; c < food.length; c++) food[c] = parseInt(s.res[c], 36) / 35;
+      return finish({ step: s.step, gen: s.gen, pop: s.pop, id: s.id, x: s.x, y: s.y, opt: s.opt, energy: s.energy, food });
+    });
+    getSnap = (i) => Promise.resolve(snaps[i]);
+    nSnaps = snaps.length;
+  }
+} catch (e) {
+  fail(RUN ? `Couldn't load snapshots from <code>${RUN}</code>. Make them with <code>VIEWER=primer scripts/view.sh</code>.`
+           : 'No run to show. Open this page with <code>?run=output/&lt;run&gt;</code>.');
+  throw e;
+}
+function finish(s) { s.idIndex = new Map(); s.id.forEach((v, k) => s.idIndex.set(v, k)); return s; }
+const W = meta.width, H = meta.height;
+$('sampnote').textContent = `Showing about 1 in ${meta.K} organisms so each one can be seen; the counter is the whole population.`;
+
+// ------------------------------------------------------------ colors
+const STOPS = [[-1, '#2f6fd6'], [-0.55, '#5fb0f0'], [-0.2, '#7fd6c2'], [0.05, '#f2d15c'], [0.5, '#f79a4e'], [1, '#e2433f']];
+const stopCols = STOPS.map(([v, h]) => [v, new THREE.Color(h)]);
+function optColor(v, out) {
+  v = Math.max(-1, Math.min(1, v));
+  let k = 0; while (k < stopCols.length - 2 && v > stopCols[k + 1][0]) k++;
+  const [v0, c0] = stopCols[k], [v1, c1] = stopCols[k + 1];
+  return out.copy(c0).lerp(c1, (v - v0) / (v1 - v0));
+}
+$('grad').style.background = `linear-gradient(90deg, ${STOPS.map(([v, h]) => `${h} ${(v + 1) * 50}%`).join(',')})`;
+
+// ------------------------------------------------------------ scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+$('app').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#d9ecf7');
+scene.fog = new THREE.Fog('#d9ecf7', 70, 140);
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 400);
+const WIDE_POS = new THREE.Vector3(0, 0.45 * W, 0.76 * W);
+camera.position.copy(WIDE_POS);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.target.set(0, 0, 0);
+controls.minDistance = 3; controls.maxDistance = 2.2 * W; controls.maxPolarAngle = Math.PI * 0.47;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0xb8c4d6, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(-18, 40, 22); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -W / 2 - 4, right: W / 2 + 4, top: H / 2 + 6, bottom: -H / 2 - 6, near: 1, far: 120 });
+sun.shadow.radius = 4; sun.shadow.bias = -0.0005;
+scene.add(sun);
+
+// Stage: pale ground tinted by temperature (same palette as the blobs, washed toward white).
+const gGeo = new THREE.PlaneGeometry(W, H, W, 1);
+gGeo.rotateX(-Math.PI / 2);
+const gCol = new Float32Array(gGeo.attributes.position.count * 3);
+const tc = new THREE.Color(), white = new THREE.Color('#ffffff');
+for (let v = 0; v < gGeo.attributes.position.count; v++) {
+  const px = gGeo.attributes.position.getX(v) + W / 2;
+  const col = Math.max(0, Math.min(W - 1, Math.round(px - 0.5)));
+  optColor(meta.temp[col], tc).lerp(white, 0.45);
+  gCol.set([tc.r, tc.g, tc.b], v * 3);
+}
+gGeo.setAttribute('color', new THREE.BufferAttribute(gCol, 3));
+const ground = new THREE.Mesh(gGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }));
+ground.receiveShadow = true; scene.add(ground);
+const plinth = new THREE.Mesh(new THREE.BoxGeometry(W + 1.6, 1.4, H + 1.6), new THREE.MeshStandardMaterial({ color: '#eef1f5', roughness: 0.9 }));
+plinth.position.y = -0.71; plinth.receiveShadow = true; scene.add(plinth);
+
+// Food: one berry per cell, sized by food left.
+const berry = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 12, 8),
+  new THREE.MeshStandardMaterial({ color: '#57b857', roughness: 0.5 }), W * H);
+berry.castShadow = true; berry.receiveShadow = true; scene.add(berry);
+const berryJit = new Float32Array(W * H * 2);
+for (let c = 0; c < W * H; c++) { berryJit[c * 2] = (rand01(c, 1) - 0.5) * 0.6; berryJit[c * 2 + 1] = (rand01(c, 2) - 0.5) * 0.6; }
+
+// Blobs: body + two eyes + two pupils, all instanced.
+const MAXB = 4000;
+const bodyGeo = new THREE.SphereGeometry(0.5, 32, 20);
+const body = new THREE.InstancedMesh(bodyGeo, new THREE.MeshPhysicalMaterial({ roughness: 0.38, clearcoat: 0.5, clearcoatRoughness: 0.3 }), MAXB);
+const eyes = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 16, 12), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.25 }), MAXB * 2);
+const pupils = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 12, 8), new THREE.MeshStandardMaterial({ color: '#141414', roughness: 0.2 }), MAXB * 2);
+for (const m of [body, eyes, pupils]) { m.castShadow = true; m.frustumCulled = false; m.count = 0; scene.add(m); }
+body.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAXB * 3), 3);
+
+// ------------------------------------------------------------ transitions A -> B
+const cellPos = (s, k, out) => {
+  const h = hash(s.id[k]);
+  out.x = s.x[k] - W / 2 + 0.5 + ((h & 1023) / 1023 - 0.5) * 0.5;
+  out.z = s.y[k] - H / 2 + 0.5 + (((h >>> 10) & 1023) / 1023 - 0.5) * 0.5;
+  return out;
+};
+const sizeOf = (e) => 1.05 + 0.4 * Math.sqrt(Math.max(0, Math.min(e, 40)) / 40);
+const yawById = new Map();
+let A = null, B = null, items = [];
+
+function build(a, b) {
+  A = a; B = b; items = [];
+  const seen = new Uint8Array(b.id.length);
+  for (let i = 0; i < a.id.length; i++) {
+    const id = a.id[i], j = b.idIndex.get(id);
+    const it = { id, seed: rand01(id, a.step), a: cellPos(a, i, {}), colA: optColor(a.opt[i], new THREE.Color()), sA: sizeOf(a.energy[i]) };
+    it.yaw0 = yawById.has(id) ? yawById.get(id) : rand01(id, 3) * Math.PI * 2;
+    if (j !== undefined && Math.abs(b.y[j] - a.y[i]) <= H / 2) {
+      seen[j] = 1; it.kind = 0;
+      it.b = cellPos(b, j, {}); it.colB = optColor(b.opt[j], new THREE.Color()); it.sB = sizeOf(b.energy[j]);
+      const dx = it.b.x - it.a.x, dz = it.b.z - it.a.z; it.dist = Math.hypot(dx, dz);
+      it.yaw1 = it.dist > 0.05 ? Math.atan2(dx, dz) : it.yaw0;
+      it.h0 = 0.05 + 0.35 * it.seed;
+    } else { it.kind = 1; it.td = 0.15 + 0.6 * it.seed; it.yaw1 = it.yaw0; }
+    items.push(it);
+  }
+  for (let j = 0; j < b.id.length; j++) {
+    if (seen[j]) continue;
+    const id = b.id[j], seed = rand01(id, b.step);
+    items.push({ id, seed, kind: 2, b: cellPos(b, j, {}), colB: optColor(b.opt[j], new THREE.Color()), sB: sizeOf(b.energy[j]),
+      tb: 0.1 + 0.6 * seed, yaw0: rand01(id, 3) * Math.PI * 2, yaw1: rand01(id, 3) * Math.PI * 2 });
+  }
+  for (const it of items) if (it.kind !== 1) yawById.set(it.id, it.yaw1);
+  if (yawById.size > 20000) yawById.clear();
+}
+
+// ------------------------------------------------------------ per-frame drawing
+const M = new THREE.Matrix4(), L = new THREE.Matrix4(), Q = new THREE.Quaternion(), UP = new THREE.Vector3(0, 1, 0);
+const P = new THREE.Vector3(), S = new THREE.Vector3(), col = new THREE.Color();
+const EYE = [[-0.16, 0.14, 0.38], [0.16, 0.14, 0.38]], PUP = [[-0.16, 0.15, 0.50], [0.16, 0.15, 0.50]];
+const easeInOut = (u) => u * u * (3 - 2 * u);
+const easeOutBack = (u) => { const c = 1.9; return 1 + (c + 1) * (u - 1) ** 3 + c * (u - 1) ** 2; };
+const lerpAngle = (a, b, f) => { let d = ((b - a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI; return a + d * f; };
+const followPos = new THREE.Vector3(); let followFound = false;
+
+function drawBlobs(t, time) {
+  let n = 0; followFound = false;
+  for (const it of items) {
+    let x, z, y = 0, s, sy = 1, sxz = 1, yaw, alive = true;
+    if (it.kind === 0) {
+      const u = Math.max(0, Math.min(1, (t - it.h0) / 0.55));
+      const moving = it.dist > 0.05;
+      const e = easeInOut(u);
+      x = it.a.x + (it.b.x - it.a.x) * e; z = it.a.z + (it.b.z - it.a.z) * e;
+      if (moving) {
+        const hop = Math.min(1.8, 0.45 + 0.2 * it.dist);
+        y = 4 * hop * u * (1 - u);
+        if (u > 0 && u < 1) { sy = 1.14; sxz = 0.93; }
+        const pre = (it.h0 - t) / 0.08; if (pre > 0 && pre < 1) { sy = 1 - 0.18 * Math.sin(Math.PI * pre); sxz = 1 + 0.09 * Math.sin(Math.PI * pre); }
+        const land = (t - it.h0 - 0.55) / 0.12; if (land > 0 && land < 1) { sy = 1 - 0.2 * Math.sin(Math.PI * land); sxz = 1 + 0.1 * Math.sin(Math.PI * land); }
+      }
+      s = it.sA + (it.sB - it.sA) * t;
+      col.copy(it.colA).lerp(it.colB, t);
+      yaw = lerpAngle(it.yaw0, it.yaw1, easeInOut(Math.max(0, Math.min(1, (t - it.h0 + 0.12) / 0.12))));
+    } else if (it.kind === 1) {
+      x = it.a.x; z = it.a.z; s = it.sA; col.copy(it.colA); yaw = it.yaw0;
+      const d = (t - it.td) / 0.25;
+      if (d >= 1) alive = false;
+      else if (d > 0) { const f = easeInOut(d); sy = 1 - 0.9 * f; sxz = 1 + 0.35 * f - 0.6 * f * f; }
+    } else {
+      x = it.b.x; z = it.b.z; s = it.sB; col.copy(it.colB); yaw = it.yaw1;
+      const g = (t - it.tb) / 0.3;
+      if (g <= 0) alive = false; else if (g < 1) s *= Math.max(0.001, easeOutBack(g));
+    }
+    if (!alive || n >= MAXB) continue;
+    const br = Math.sin(time * 3 + it.seed * 6.283);
+    sy *= 1 + 0.035 * br; sxz *= 1 - 0.017 * br;
+    P.set(x, y + 0.5 * s * sy, z);
+    Q.setFromAxisAngle(UP, yaw);
+    S.set(s * sxz, s * sy, s * sxz);
+    M.compose(P, Q, S);
+    body.setMatrixAt(n, M); body.setColorAt(n, col);
+    const blink = ((time + it.seed * 9) % 4.2) < 0.13 ? 0.12 : 1;
+    for (let k = 0; k < 2; k++) {
+      L.compose(P.set(...EYE[k]), Q.identity(), S.set(0.31, 0.31 * blink, 0.31)); eyes.setMatrixAt(n * 2 + k, L.premultiply(M));
+      L.compose(P.set(...PUP[k]), Q.identity(), S.set(0.15, 0.15 * blink, 0.1)); pupils.setMatrixAt(n * 2 + k, L.premultiply(M));
+    }
+    if (followId === it.id && it.kind !== 1) { followPos.set(x, y, z); followFound = true; followOpt = A.opt[A.idIndex.get(it.id)] ?? B.opt[B.idIndex.get(it.id)]; }
+    n++;
+  }
+  body.count = n; eyes.count = n * 2; pupils.count = n * 2;
+  body.instanceMatrix.needsUpdate = eyes.instanceMatrix.needsUpdate = pupils.instanceMatrix.needsUpdate = true;
+  body.instanceColor.needsUpdate = true;
+}
+
+let showFood = true;
+function drawFood(t) {
+  berry.visible = showFood;
+  if (!showFood) return;
+  const fa = A.food, fb = B.food;
+  for (let c = 0; c < W * H; c++) {
+    const f = fa[c] + (fb[c] - fa[c]) * t;
+    const r = f < 0.08 ? 0.0001 : 0.34 * Math.sqrt(f);
+    const cx = c % W, cy = (c / W) | 0;
+    P.set(cx - W / 2 + 0.5 + berryJit[c * 2], r * 0.5, cy - H / 2 + 0.5 + berryJit[c * 2 + 1]);
+    S.set(r, r, r); M.compose(P, Q.identity(), S); berry.setMatrixAt(c, M);
+  }
+  berry.instanceMatrix.needsUpdate = true;
+}
+
+// ------------------------------------------------------------ camera modes
+let followId = null, followOpt = 0;
+function pickFollow() {
+  const pool = items.filter((it) => it.kind === 0);
+  if (!pool.length) return null;
+  // Prefer one near the screen centre of attention (current target) so the camera doesn't fly across the stage.
+  const tgt = controls.target; let best = null, bd = Infinity;
+  for (const it of pool) { const d = Math.hypot(it.b.x - tgt.x, it.b.z - tgt.z) + Math.random() * 6; if (d < bd) { bd = d; best = it; } }
+  return best.id;
+}
+$('cam').addEventListener('click', () => {
+  if (followId === null) {
+    followId = pickFollow();
+    if (followId === null) return;
+    $('cam').textContent = 'Wide view';
+    const it = items.find((q) => q.id === followId);
+    controls.target.set(it.a?.x ?? it.b.x, 0, it.a?.z ?? it.b.z);
+    camera.position.set(controls.target.x + 4, 5, controls.target.z + 9);
+  } else {
+    followId = null; $('cam').textContent = 'Follow a blob'; $('follow').hidden = true;
+    controls.target.set(0, 0, 0); camera.position.copy(WIDE_POS);
+  }
+});
+$('food').addEventListener('click', () => { showFood = !showFood; $('food').textContent = 'Food: ' + (showFood ? 'on' : 'off'); });
+const camDelta = new THREE.Vector3();
+function updateFollow() {
+  if (followId === null) return;
+  if (!followFound) {               // it died: hand the camera to a nearby blob
+    followId = pickFollow();
+    if (followId === null) return;
+  }
+  camDelta.set(followPos.x - controls.target.x, 0.6 + followPos.y * 0.3 - controls.target.y, followPos.z - controls.target.z).multiplyScalar(0.08);
+  controls.target.add(camDelta); camera.position.add(camDelta);
+  const f = $('follow'); f.hidden = false;
+  f.textContent = `Following blob #${followId} · built for ${followOpt >= 0 ? '+' : ''}${(+followOpt).toFixed(2)}`;
+}
+
+// ------------------------------------------------------------ playback
+let cur = 0, t = 0, busy = false, playing = params.get('paused') !== '1';
+const spsOf = (v) => 0.25 * Math.pow(2, (v / 100) * 5);        // 0.25 .. 8 snapshots/s
+let sps = spsOf(+$('speed').value);
+$('speed').addEventListener('input', (e) => { sps = spsOf(+e.target.value); });
+const tl = $('timeline'); tl.max = String(nSnaps - 2);
+tl.addEventListener('input', () => jump(+tl.value));
+function setPlaying(p) { playing = p; $('play').textContent = p ? 'Pause' : (cur >= nSnaps - 2 && t >= 1 ? 'Replay' : 'Play'); }
+$('play').addEventListener('click', () => { if (!playing && cur >= nSnaps - 2 && t >= 1) jump(0); setPlaying(!playing); });
+addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); $('play').click(); } });
+
+const loaded = new Map();
+async function get(i) { const s = await getSnap(i); loaded.set(i, s); for (const k of [...loaded.keys()]) if (k < i - 3 || k > i + 16) loaded.delete(k); return s; }
+function prefetch(i) { for (let k = i; k < Math.min(i + 8, nSnaps); k++) get(k).catch(() => {}); }
+async function jump(i) {
+  i = Math.max(0, Math.min(i, nSnaps - 2)); busy = true;
+  const [a, b] = await Promise.all([get(i), get(i + 1)]);
+  cur = i; t = 0; build(a, b); prefetch(i); busy = false;
+}
+function hud() {
+  const lerp = (a, b) => a + (b - a) * t;
+  $('gen').textContent = Math.round(lerp(A.gen, B.gen)).toLocaleString('en-US');
+  $('meta').textContent = `${Math.round(lerp(A.pop, B.pop)).toLocaleString('en-US')} organisms · step ${Math.round(lerp(A.step, B.step)).toLocaleString('en-US')}`;
+  if (document.activeElement !== tl) tl.value = String(cur);
+}
+function resize() { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); }
+addEventListener('resize', resize);
+
+const clock = new THREE.Clock();
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.1), time = clock.elapsedTime;
+  if (A && !busy && playing) {
+    t += dt * sps;
+    while (t >= 1) {
+      if (cur >= nSnaps - 2) { t = 1; setPlaying(false); break; }
+      const next = loaded.get(cur + 2);
+      if (!next) { t = 1; get(cur + 2).catch(() => {}); break; }
+      cur++; t -= 1; build(B, next); prefetch(cur);
+    }
+  }
+  if (A) { drawBlobs(t, time); drawFood(t); hud(); updateFollow(); }
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+await jump(Math.max(0, +(params.get('at') || 0)));
+setPlaying(playing);
+if (params.get('cam') === 'follow') $('cam').click();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

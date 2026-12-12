@@ -113,3 +113,14 @@ grid). They never change the simulation's results. A full 5,000-generation run e
 ## License
 
 [MIT](LICENSE) © 2026 Andrés Romero
+
+### Primer-style viewer
+
+A few big blobs with eyes that hop, pop into existence and melt away, on a stage tinted cold to hot.
+About 1 in 100 organisms is shown (`?sample=K` to change), always the same ones while they live.
+"Follow a blob" puts the camera on one organism.
+
+```sh
+VIEWER=primer scripts/view.sh
+python3 scripts/bake_primer.py output/seed1-view viewer/data.json   # optional: a self-contained copy
+```
