@@ -1,0 +1,95 @@
+# evo-sim default parameters. Any key may be omitted (built-in default is used).
+# Grid width; x is the temperature axis (hard edges).
+width = 80
+# Grid height; y wraps around (torus).
+height = 30
+# Temperature at x = 0.
+temp_min = -1
+# Temperature at x = width-1.
+temp_max = 1
+# Resource carrying capacity per cell.
+resource_max = 40
+# Logistic regrowth: R += regrowth * (resource_max - R) each step.
+resource_regrowth = 0.1
+# Number of founding organisms (mutated copies of one ancestor, placed uniformly at random).
+n_founders = 3000
+# Fraction of the gradient (centred) where founders are placed; 1.0 = whole grid.
+founder_spread = 0.2
+# Energy each founder starts with.
+founder_energy = 10
+# Length (bases) of the ancestral haplotype.
+ancestor_length = 400
+# Number of genes planted in the ancestral haplotype.
+ancestor_genes = 8
+# Maximum resource taken per step at efficiency 1.
+max_intake = 4
+# Fixed energy cost per step.
+basal_metabolism = 0.6
+# Energy cost per base of (diploid) genome per step.
+cost_per_base = 0.0003
+# Energy cost per unit of total gene expression per step.
+expression_cost = 0.02
+# Energy cost of moving one cell.
+move_cost = 0.2
+# Minimum age (steps) to reproduce.
+maturity_age = 3
+# Maximum lifespan in steps.
+max_age = 100
+# Per-step probability of death from extrinsic causes.
+extrinsic_mortality = 0.01
+# Fraction of the initiating parent's energy invested in an offspring.
+offspring_energy_frac = 0.5
+# Fraction of invested energy that reaches the offspring (the rest is lost).
+birth_efficiency = 0.8
+# Thermal optimum range (min).
+thermal_opt_min = -1.5
+# Thermal optimum range (max).
+thermal_opt_max = 1.5
+# Thermal breadth (sigma) range (min).
+breadth_min = 0.1
+# Thermal breadth (sigma) range (max).
+breadth_max = 1
+# Specialist-generalist trade-off: peak efficiency = (breadth_min / sigma)^breadth_tradeoff.
+breadth_tradeoff = 0.5
+# Reproduction energy threshold range (min).
+repro_threshold_min = 4
+# Reproduction energy threshold range (max).
+repro_threshold_max = 40
+# Maximum per-step movement probability.
+dispersal_max = 0.5
+# Matches (out of 8) that must be exceeded before a product binds a site or receptor.
+binding_threshold = 3
+# Synchronous GRN update iterations during development.
+development_steps = 10
+# Multiplier on summed receptor input before the trait sigmoid.
+trait_scale = 1
+# Strength of external input signals on genes whose cis-site binds them.
+input_gain = 4
+# If true, local temperature at birth is a GRN input (allows plasticity).
+sense_temperature = false
+# Point mutation probability per base.
+point_mutation_rate = 0.0005
+# Probability of one small insertion or deletion (1-10 bases).
+indel_rate = 0.05
+# Probability of one segmental duplication (20-200 bases).
+duplication_rate = 0.01
+# Probability of one segmental deletion (20-200 bases).
+deletion_rate = 0.01
+# Mean number of crossovers per meiosis (Poisson).
+crossover_rate = 1
+# Half-width (bases) of the window searched for a homologous 8-mer at crossover.
+homology_window = 50
+# Haplotype length lower bound (deletions refused below it).
+min_genome_length = 100
+# Haplotype length upper bound (insertions/duplications refused above it).
+max_genome_length = 3000
+# Stop when the mean generation of living organisms reaches this.
+target_generations = 5000
+# Hard limit on simulation steps.
+max_steps = 300000
+# Steps between CSV samples.
+sample_interval = 50
+# Number of equal-width bands along the gradient used for regional statistics.
+n_regions = 5
+# Number of most common alleles (global) reported per sample.
+top_alleles = 20
