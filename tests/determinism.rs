@@ -54,3 +54,11 @@ fn snapshots_do_not_change_results_and_are_valid() {
     let s0 = std::fs::read_to_string(dir.join("s0000000.json")).unwrap();
     assert!(s0.contains("\"pop\":300") && s0.ends_with("]}"));
 }
+
+#[test]
+fn founders_start_as_separate_lineages() {
+    let w = evo_sim::world::World::new(small(), 3);
+    let (distinct, _, top_n) = w.lineage_counts();
+    assert_eq!(distinct, small().n_founders);
+    assert_eq!(top_n, 1);
+}

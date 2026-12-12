@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>evo-sim · Primer-style viewer</title>
-<meta name="claude:search" content="A 3D viewer for a digital evolution simulation, styled like a Primer explainer video. Round blobs with big eyes hop around a stage that runs from cold to hot, eat food berries, are born and die; their color shows which temperature they are adapted to. You can play, scrub the timeline, change speed and follow a single blob with the camera.">
+<meta name="claude:search" content="A 3D viewer for a digital evolution simulation, styled like a Primer explainer video. Round blobs with big eyes hop around a stage that runs from cold to hot, eat food berries, are born and die; their color shows which temperature they are adapted to, or which founder they descend from. Captions narrate what is happening in evolutionary-biology terms, field notes log each event, and an executive summary explains the whole run at the end.">
 <!--
   Primer-style viewer for evo-sim snapshots.
   Repo use: serve the repo root and open /viewer/primer.html?run=output/<run-dir>
             (VIEWER=primer scripts/view.sh does this).
   URL params: run=<dir with snapshots/>, sample=K (show 1 in K organisms, default 100),
-              at=<snapshot index>, paused=1, cam=follow
+              at=<snapshot index>, paused=1, cam=follow, color=lineage
+  Narration, field notes and the summary are computed from the "stats" block in snapshots/index.json.
   Without ?run= it loads ./data.json (a baked, already-sampled run; see scripts/bake_primer.py).
 -->
 <style>
@@ -34,14 +35,34 @@
   label { display:flex; flex-direction:column; font-size:12px; font-weight:700; color:var(--ink2); }
   #tl-wrap { flex:1 1 220px; } #sp-wrap { flex:0 1 140px; }
   input[type=range] { width:100%; accent-color:var(--accent); }
-  #legend { top:16px; right:16px; width:250px; font-size:13px; }
+  #side { position:fixed; top:16px; right:16px; bottom:150px; width:250px; display:flex; flex-direction:column; gap:12px; pointer-events:none; }
+  #side .panel { position:static; pointer-events:auto; }
+  #legend { font-size:13px; flex:none; }
   #legend .grad { height:12px; border-radius:6px; margin:6px 0 3px; }
   #legend .ticks { display:flex; justify-content:space-between; color:var(--ink2); font-size:12px; }
   #legend p { margin:8px 0 0; color:var(--ink2); }
-  #follow { top:130px; left:16px; font-size:13px; font-weight:700; }
+  #follow { top:150px; left:16px; font-size:13px; font-weight:700; }
+  #cap { top:16px; left:50%; transform:translateX(-50%); width:min(520px, calc(100% - 600px)); min-width:280px;
+    text-align:center; transition:opacity .6s; }
+  #cap b { display:block; font-size:20px; font-weight:900; }
+  #cap span { color:var(--ink2); font-size:14px; }
+  #notes { overflow:auto; font-size:13px; min-height:0; flex:0 1 auto; }
+  #notes h3 { margin:0 0 6px; font-size:14px; }
+  #notes ol { list-style:none; margin:0; padding:0; }
+  #notes li { padding:6px 0; border-top:1px solid #e6eaf0; }
+  #notes li i { font-style:normal; color:var(--ink2); font-size:12px; display:block; }
+  #sum { top:50%; left:50%; transform:translate(-50%,-50%); width:min(620px, calc(100% - 32px));
+    max-height:calc(100% - 40px); overflow:auto; padding:22px 26px; z-index:10; box-shadow:0 12px 48px rgba(30,50,80,.28); }
+  #sum h2 { margin:0 0 6px; font-size:26px; line-height:1.1; }
+  #sum h4 { margin:16px 0 4px; font-size:15px; }
+  #sum ul { margin:0; padding-left:20px; } #sum li { margin:3px 0; }
+  #sum .lede { font-size:16px; }
+  #sum .note { color:var(--ink2); font-size:13px; margin-top:14px; }
+  #sum .row { display:flex; gap:10px; margin-top:16px; flex-wrap:wrap; }
   #msg { top:50%; left:50%; transform:translate(-50%,-50%); max-width:520px; font-size:15px; }
   #msg code { background:#eef1f5; padding:1px 5px; border-radius:4px; }
-  @media (max-width:700px) { #legend { display:none; } #gen { font-size:34px; } #follow { top:110px; } }
+  @media (max-width:1000px) { #notes { display:none; } #cap { top:auto; bottom:150px; width:calc(100% - 32px); } }
+  @media (max-width:700px) { #side { display:none; } #gen { font-size:34px; } #follow { top:120px; } }
   @media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } }
 </style>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -63,22 +84,36 @@
 </div>
 
 <div id="follow" class="panel" hidden></div>
+<div id="cap" class="panel" style="opacity:0" aria-live="polite"><b id="capterm"></b><span id="captext"></span></div>
 
+<div id="side">
 <div id="legend" class="panel">
-  <b>Blob color: the temperature it's built for</b>
-  <div class="grad" id="grad"></div>
-  <div class="ticks"><span>cold</span><span>hot</span></div>
-  <p>The ground uses the same colors for the actual temperature, cold on the left, hot on the right.
-     A blob that matches its ground is well adapted. Green berries are food.</p>
+  <div id="leg-temp">
+    <b>Blob color: the temperature it's built for</b>
+    <div class="grad" id="grad"></div>
+    <div class="ticks"><span>cold</span><span>hot</span></div>
+    <p>The ground shows the real temperature on the same scale. A blob that matches its ground is well adapted.</p>
+  </div>
+  <div id="leg-lin" hidden>
+    <b>Blob color: which founder it descends from</b>
+    <p>One color per maternal line (mother to child, like mitochondria). Watch colors vanish until one is left.</p>
+  </div>
   <p id="sampnote"></p>
 </div>
+
+<div id="notes" class="panel"><h3>Field notes</h3><ol id="notelist"></ol></div>
+</div>
+
+<div id="sum" class="panel" hidden role="dialog" aria-labelledby="sumtitle"></div>
 
 <div id="bar" class="panel">
   <button id="play" type="button">Pause</button>
   <label id="sp-wrap">speed <input id="speed" type="range" min="0" max="100" value="45" aria-label="playback speed"></label>
   <label id="tl-wrap">timeline <input id="timeline" type="range" min="0" max="0" value="0" aria-label="timeline"></label>
   <button id="cam" type="button" class="ghost">Follow a blob</button>
+  <button id="color" type="button" class="ghost">Color: temperature</button>
   <button id="food" type="button" class="ghost">Food: on</button>
+  <button id="sumbtn" type="button" class="ghost">Summary</button>
 </div>
 
 <div id="msg" class="panel" hidden></div>
@@ -106,7 +141,8 @@ try {
     const base = new URL('/' + RUN.replace(/^\/+|\/+$/g, '') + '/snapshots/', location.origin).href;
     const idx = await (await fetch(base + 'index.json', { cache: 'no-store' })).json();
     const K = Math.max(1, +(params.get('sample') || 100));
-    meta = { width: idx.width, height: idx.height, every: idx.every, temp: idx.temp, K, steps: idx.steps };
+    meta = { width: idx.width, height: idx.height, every: idx.every, temp: idx.temp, K, steps: idx.steps,
+      stats: idx.stats, until: idx.until, end: idx.end, n_founders: idx.n_founders, seed: idx.seed };
     const cache = new Map();
     getSnap = (i) => {
       if (!cache.has(i)) {
@@ -118,7 +154,7 @@ try {
           const food = new Float32Array(s.resource.length);
           for (let c = 0; c < food.length; c++) food[c] = Math.min(1, s.resource[c] / idx.resource_max);
           return finish({ step: s.step, gen: s.generation, pop: s.pop, id: pick(s.id), x: pick(s.x), y: pick(s.y),
-            opt: pick(s.opt), energy: pick(s.energy), food });
+            opt: pick(s.opt), energy: pick(s.energy), lin: s.lin ? pick(s.lin) : null, food });
         }));
         for (const k of [...cache.keys()]) if (k < i - 4 || k > i + 16) cache.delete(k);
       }
@@ -134,7 +170,7 @@ try {
     const snaps = d.snaps.map((s) => {
       const food = new Float32Array(s.res.length);
       for (let c = 0; c < food.length; c++) food[c] = parseInt(s.res[c], 36) / 35;
-      return finish({ step: s.step, gen: s.gen, pop: s.pop, id: s.id, x: s.x, y: s.y, opt: s.opt, energy: s.energy, food });
+      return finish({ step: s.step, gen: s.gen, pop: s.pop, id: s.id, x: s.x, y: s.y, opt: s.opt, energy: s.energy, lin: s.lin || null, food });
     });
     getSnap = (i) => Promise.resolve(snaps[i]);
     nSnaps = snaps.length;
@@ -157,6 +193,9 @@ function optColor(v, out) {
   const [v0, c0] = stopCols[k], [v1, c1] = stopCols[k + 1];
   return out.copy(c0).lerp(c1, (v - v0) / (v1 - v0));
 }
+let colorMode = params.get('color') === 'lineage' ? 'lin' : 'temp';
+function linColor(lin, out) { const h = hash((lin + 12345) >>> 0); return out.setHSL((h % 360) / 360, 0.62 + ((h >>> 9) % 20) / 100, 0.5 + ((h >>> 17) % 12) / 100); }
+function blobColor(s, k, out) { return colorMode === 'lin' && s.lin ? linColor(s.lin[k], out) : optColor(s.opt[k], out); }
 $('grad').style.background = `linear-gradient(90deg, ${STOPS.map(([v, h]) => `${h} ${(v + 1) * 50}%`).join(',')})`;
 
 // ------------------------------------------------------------ scene
@@ -236,11 +275,11 @@ function build(a, b) {
   const seen = new Uint8Array(b.id.length);
   for (let i = 0; i < a.id.length; i++) {
     const id = a.id[i], j = b.idIndex.get(id);
-    const it = { id, seed: rand01(id, a.step), a: cellPos(a, i, {}), colA: optColor(a.opt[i], new THREE.Color()), sA: sizeOf(a.energy[i]) };
+    const it = { id, seed: rand01(id, a.step), a: cellPos(a, i, {}), colA: blobColor(a, i, new THREE.Color()), sA: sizeOf(a.energy[i]) };
     it.yaw0 = yawById.has(id) ? yawById.get(id) : rand01(id, 3) * Math.PI * 2;
     if (j !== undefined && Math.abs(b.y[j] - a.y[i]) <= H / 2) {
       seen[j] = 1; it.kind = 0;
-      it.b = cellPos(b, j, {}); it.colB = optColor(b.opt[j], new THREE.Color()); it.sB = sizeOf(b.energy[j]);
+      it.b = cellPos(b, j, {}); it.colB = blobColor(b, j, new THREE.Color()); it.sB = sizeOf(b.energy[j]);
       const dx = it.b.x - it.a.x, dz = it.b.z - it.a.z; it.dist = Math.hypot(dx, dz);
       it.yaw1 = it.dist > 0.05 ? Math.atan2(dx, dz) : it.yaw0;
       it.h0 = 0.05 + 0.35 * it.seed;
@@ -250,7 +289,7 @@ function build(a, b) {
   for (let j = 0; j < b.id.length; j++) {
     if (seen[j]) continue;
     const id = b.id[j], seed = rand01(id, b.step);
-    items.push({ id, seed, kind: 2, b: cellPos(b, j, {}), colB: optColor(b.opt[j], new THREE.Color()), sB: sizeOf(b.energy[j]),
+    items.push({ id, seed, kind: 2, b: cellPos(b, j, {}), colB: blobColor(b, j, new THREE.Color()), sB: sizeOf(b.energy[j]),
       tb: 0.1 + 0.6 * seed, yaw0: rand01(id, 3) * Math.PI * 2, yaw1: rand01(id, 3) * Math.PI * 2 });
   }
   for (const it of items) if (it.kind !== 1) yawById.set(it.id, it.yaw1);
@@ -354,6 +393,13 @@ $('cam').addEventListener('click', () => {
     controls.target.set(0, 0, 0); camera.position.copy(WIDE_POS);
   }
 });
+function setColorMode(m) {
+  colorMode = m;
+  $('color').textContent = 'Color: ' + (m === 'lin' ? 'lineage' : 'temperature');
+  $('leg-temp').hidden = m === 'lin'; $('leg-lin').hidden = m !== 'lin';
+  if (A) build(A, B);
+}
+$('color').addEventListener('click', () => setColorMode(colorMode === 'lin' ? 'temp' : 'lin'));
 $('food').addEventListener('click', () => { showFood = !showFood; $('food').textContent = 'Food: ' + (showFood ? 'on' : 'off'); });
 const camDelta = new THREE.Vector3();
 function updateFollow() {
@@ -386,11 +432,14 @@ async function jump(i) {
   i = Math.max(0, Math.min(i, nSnaps - 2)); busy = true;
   const [a, b] = await Promise.all([get(i), get(i + 1)]);
   cur = i; t = 0; build(a, b); prefetch(i); busy = false;
+  resetNarration();
 }
 function hud() {
   const lerp = (a, b) => a + (b - a) * t;
   $('gen').textContent = Math.round(lerp(A.gen, B.gen)).toLocaleString('en-US');
-  $('meta').textContent = `${Math.round(lerp(A.pop, B.pop)).toLocaleString('en-US')} organisms · step ${Math.round(lerp(A.step, B.step)).toLocaleString('en-US')}`;
+  const si = Math.min(cur + (t >= 0.5 ? 1 : 0), NS - 1);
+  const lin = ST ? ` · ${fmt(ST.lineages[si])} founder line${ST.lineages[si] === 1 ? '' : 's'}` : '';
+  $('meta').innerHTML = `${Math.round(lerp(A.pop, B.pop)).toLocaleString('en-US')} organisms${lin}<br>${untilText}`;
   if (document.activeElement !== tl) tl.value = String(cur);
 }
 function resize() { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); }
@@ -402,18 +451,165 @@ function frame() {
   if (A && !busy && playing) {
     t += dt * sps;
     while (t >= 1) {
-      if (cur >= nSnaps - 2) { t = 1; setPlaying(false); break; }
+      if (cur >= nSnaps - 2) { t = 1; setPlaying(false); if (!summaryShown) { summaryShown = true; openSummary(); } break; }
       const next = loaded.get(cur + 2);
       if (!next) { t = 1; get(cur + 2).catch(() => {}); break; }
       cur++; t -= 1; build(B, next); prefetch(cur);
     }
   }
-  if (A) { drawBlobs(t, time); drawFood(t); hud(); updateFollow(); }
+  if (A) { drawBlobs(t, time); drawFood(t); hud(); updateFollow(); narrate(now()); }
   controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
 
+// ------------------------------------------------------------ narration, field notes, summary
+// All computed from whole-population stats in the index (not from the 1-in-K blobs on screen).
+const now = () => performance.now();
+const fmt = (n) => Math.round(n).toLocaleString('en-US');
+const pct = (f) => Math.round(f * 100) + '%';
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const ST = meta.stats && meta.stats.pop ? meta.stats : null;
+const NS = ST ? ST.pop.length : nSnaps;
+const NF = meta.n_founders || (ST ? ST.pop[0] : 0);
+const untilText = meta.until === 'fixation' ? 'running until one founder line is left' : 'running for a set number of generations';
+let summaryShown = false;
+
+function buildEvents() {
+  if (!ST) return [];
+  const ev = [], last = NS - 1;
+  const add = (i, term, text) => { if (i >= 0) ev.push({ i, term, text }); };
+  const first = (pred, from = 0) => { for (let i = from; i < NS; i++) if (pred(i)) return i; return -1; };
+  const argBy = (arr, from, to, better) => { let b = from; for (let i = from; i <= to; i++) if (better(arr[i], arr[b])) b = i; return b; };
+  const p0 = ST.pop[0], d0 = ST.dispersal[0], g0 = ST.genome[0], b0 = ST.breadth[0];
+
+  add(0, 'Founding population', `${fmt(p0)} near-identical blobs, all copies of one ancestor, start in the middle ${pct(ST.occupied[0])} of the world.`);
+  const crash = first((i) => ST.pop[i] < 0.8 * p0);
+  let low = -1;
+  if (crash > 0) {
+    add(crash, 'Die-off', 'Many founders can\'t gather enough food to pay their upkeep and starve. Natural selection has started.');
+    const early = Math.max(crash, first((i) => ST.generation[i] > 20) - 1);
+    low = argBy(ST.pop, crash, early > crash ? early : last, (a, b) => a < b);
+    if (low > crash) add(low, 'Bottleneck', `Only ${fmt(ST.pop[low])} blobs left. Whatever genes the survivors carry are now everyone's future.`);
+  }
+  add(first((i) => ST.lineages[i] <= NF / 2), 'Lineage loss',
+    'Half of the founders\' maternal lines have already died out: partly bad genes, mostly bad luck (genetic drift).');
+  if (ST.no_opt_gene[0] > 0.8) add(first((i) => ST.no_opt_gene[i] < 0.5), 'Evolutionary innovation',
+    'Most blobs now carry a gene that sets their preferred temperature. At the start almost nobody had one.');
+  add(first((i) => ST.occupied[i] >= 0.6), 'Range expansion', 'The population is spreading out toward the cold and hot edges.');
+  add(first((i) => ST.occupied[i] >= 0.98), 'Range filled', 'Blobs now live across the whole gradient, from freezing to scorching.');
+  add(first((i) => ST.corr[i] >= 0.5), 'Local adaptation', 'Cold-side blobs are evolving to like the cold, hot-side blobs to like the heat.');
+  const cl = first((i) => ST.corr[i] >= 0.9);
+  if (cl >= 0) add(cl, 'Cline', `Each region's blobs now match their own temperature (correlation ${ST.corr[cl].toFixed(2)}): a smooth gradient of types.`);
+  const bp = argBy(ST.breadth, 0, last, (a, b) => a > b);
+  if (ST.breadth[bp] > 1.2 * b0) {
+    add(first((i) => ST.breadth[i] > 1.2 * b0), 'Generalists spread',
+      'Wider temperature tolerance helps at the expanding edge, where blobs keep landing in temperatures they weren\'t built for.');
+    add(first((i) => ST.breadth[i] < 0.75 * ST.breadth[bp], bp), 'Specialists take over',
+      'With every place now full, a narrow tolerance with a higher peak wins: the generalist–specialist trade-off.');
+  }
+  const maxPop = Math.max(...ST.pop);
+  add(first((i) => ST.pop[i] >= 0.9 * maxPop, Math.max(0, low)), 'Carrying capacity', 'Food now caps the population: about as many blobs die as are born.');
+  add(first((i) => ST.dispersal[i] < 0.5 * d0), 'Reduced dispersal',
+    'Wandering has halved. Moving costs energy and carries you away from the temperature you\'re built for.');
+  add(first((i) => ST.dispersal[i] < 0.1 * d0), 'Homebodies', 'Dispersal is down 90%: most blobs now live and die close to where they hatched.');
+  add(first((i) => ST.genome[i] < 0.85 * g0), 'Genome streamlining', 'Every DNA letter costs energy, so blobs with shorter genomes leave more offspring.');
+  add(first((i) => ST.genome[i] < 0.5 * g0), 'Half the genome gone', `Average genome down to ${fmt(ST.genome[first((i) => ST.genome[i] < 0.5 * g0)])} letters from ${fmt(g0)}.`);
+  const l100 = first((i) => ST.lineages[i] <= 100);
+  if (l100 > 0) add(l100, 'Lineage sorting', `Only ${fmt(ST.lineages[l100])} of the ${fmt(NF)} founder lines are left.`);
+  const l10 = first((i) => ST.lineages[i] <= 10);
+  if (l10 > 0) add(l10, 'A handful of lines', `${ST.lineages[l10]} maternal lines remain. Every blob alive descends from one of ${ST.lineages[l10]} founding mothers.`);
+  const dom = first((i) => ST.top_share[i] >= 0.5 && ST.lineages[i] > 1);
+  if (dom > 0) add(dom, 'Dominant line', `Founder #${ST.top_lineage[dom]}'s line is now half of all blobs.`);
+  add(first((i) => ST.lineages[i] === 2), 'Two lines left', 'Just two founding mothers left. One of them will very likely take over, sooner or later.');
+  if (meta.end === 'fixation') add(last, 'Fixation', `Every living blob descends from founder #${ST.top_lineage[last]} through its mother's line, a "mitochondrial Eve".`);
+  else if (meta.end === 'extinction') add(last, 'Extinction', 'The last blob has died.');
+  else if (meta.end) add(last, 'Time\'s up', `The run stopped at its generation limit with ${fmt(ST.lineages[last])} founder lines still alive.`);
+  return ev.sort((a, b) => a.i - b.i);
+}
+const EVENTS = buildEvents();
+// Captions queue up so two events in the same snapshot both get read: each stays at least 4 s,
+// the last one 8 s.
+let nextEv = 0, capQueue = [], capShownAt = 0, capOn = false;
+function showCaption(e, t0) {
+  $('capterm').textContent = e.term; $('captext').textContent = e.text;
+  $('cap').style.opacity = 1; capShownAt = t0; capOn = true;
+}
+function addNote(e) {
+  const li = document.createElement('li');
+  const gi = document.createElement('i'); gi.textContent = 'generation ' + fmt(ST.generation[e.i]);
+  const b = document.createElement('b'); b.textContent = e.term;
+  li.append(gi, b, document.createTextNode(' ' + e.text));
+  $('notelist').prepend(li);
+}
+function resetNarration() {
+  $('notelist').textContent = '';
+  const pos = cur + t;
+  nextEv = 0;
+  while (nextEv < EVENTS.length && EVENTS[nextEv].i < pos) addNote(EVENTS[nextEv++]);
+  $('cap').style.opacity = 0; capQueue = []; capOn = false;
+}
+function narrate(t0) {
+  const pos = cur + t;
+  while (nextEv < EVENTS.length && EVENTS[nextEv].i <= pos) { const e = EVENTS[nextEv++]; addNote(e); capQueue.push(e); }
+  const age = t0 - capShownAt;
+  if (capQueue.length && (!capOn || age > 4000)) showCaption(capQueue.shift(), t0);
+  else if (capOn && !capQueue.length && age > 8000) { $('cap').style.opacity = 0; capOn = false; }
+}
+
+function summary() {
+  if (!ST) return { html: '<h2 id="sumtitle">No stats in this run</h2><p>Re-run the simulation with the current version to get a summary.</p>', text: '' };
+  const L = NS - 1, f = (k) => ST[k][0], l = (k) => ST[k][L];
+  const gens = ST.generation[L];
+  const low = ST.pop.indexOf(Math.min(...ST.pop.slice(0, Math.max(2, ST.generation.findIndex((g) => g > 20)))));
+  const at = (pred) => { const i = ST.generation.findIndex((_, k) => pred(k)); return i < 0 ? null : fmt(ST.generation[i]); };
+  const fixed = meta.end === 'fixation';
+  const lede = `In ${fmt(gens)} generations, descendants of one ancestor spread across the whole world, ` +
+    `split into cold-loving and heat-loving types${l('dispersal') < 0.5 * f('dispersal') ? ', settled down' : ''}` +
+    `${l('genome') < 0.85 * f('genome') ? ', shrank their genomes' : ''}, and ` +
+    (fixed ? `in the end a single founder's maternal line took over the entire population.` : `${fmt(l('lineages'))} of ${fmt(NF)} founder lines survived.`);
+  const what = [
+    `<b>Population:</b> ${fmt(f('pop'))} founders, a die-off to ${fmt(ST.pop[low])}, then growth to about ${fmt(l('pop'))} once food became the limit.`,
+    `<b>Space:</b> from the middle ${pct(f('occupied'))} of the world to ${pct(l('occupied'))} of it${at((k) => ST.occupied[k] >= 0.98) ? ` (filled by generation ${at((k) => ST.occupied[k] >= 0.98)})` : ''}.`,
+    `<b>Adaptation:</b> the match between a blob's preferred temperature and where it lives went from ${f('corr').toFixed(2)} to ${l('corr').toFixed(2)} (1 = perfect); average mismatch fell from ${f('mismatch').toFixed(2)} to ${l('mismatch').toFixed(2)}.`,
+    f('no_opt_gene') > 0.5 ? `<b>New gene:</b> ${pct(f('no_opt_gene'))} of founders had no gene setting their preferred temperature; at the end only ${pct(l('no_opt_gene'))} lack one.` : null,
+    `<b>Movement:</b> dispersal went from ${f('dispersal').toFixed(3)} to ${l('dispersal').toFixed(3)} per step (${l('dispersal') < f('dispersal') ? '−' : '+'}${pct(Math.abs(1 - l('dispersal') / f('dispersal')))}).`,
+    `<b>Genome:</b> ${fmt(f('genome'))} → ${fmt(l('genome'))} DNA letters on average.`,
+    `<b>Tolerance:</b> thermal breadth ${f('breadth').toFixed(2)} → peak ${Math.max(...ST.breadth).toFixed(2)} → ${l('breadth').toFixed(2)}.`,
+    `<b>Lineages:</b> ${fmt(NF)} founding maternal lines → ${fmt(l('lineages'))}${fixed ? ` (founder #${l('top_lineage')} fixed at generation ${fmt(gens)})` : ''}; ${fmt(ST.lineages[ST.generation.findIndex((g) => g >= 100)] ?? l('lineages'))} were left after only 100 generations.`,
+  ].filter(Boolean);
+  const why = [
+    `<b>Selection on temperature.</b> A blob eats more the closer its preferred temperature is to the local one, so mismatched blobs starve and matched ones breed. Repeated in every region, that builds the cold-to-hot cline.`,
+    l('dispersal') < 0.5 * f('dispersal') ? `<b>Why settle down?</b> Moving costs energy, and once each region has its own locally adapted type, wandering mostly lands you somewhere you're badly suited to.` : null,
+    l('genome') < 0.85 * f('genome') ? `<b>Why smaller genomes?</b> Upkeep includes a cost per DNA letter, so non-coding DNA is dead weight that selection slowly trims.` : null,
+    Math.max(...ST.breadth) > 1.2 * f('breadth') ? `<b>Generalists, then specialists.</b> During the expansion, broad tolerance pays because blobs keep landing in new temperatures. Once regions are full and stable, narrow specialists with a higher peak efficiency win, which is the trade-off built into the model.` : null,
+    `<b>Why one line ${fixed ? 'won' : 'is winning'}.</b> The maternal-line label does nothing by itself, so lineage loss is mostly genetic drift: chance decides which mothers leave daughters. Most lines vanished during the first crash and the range expansion, when a few lucky families riding the expanding edge produced most of the colonists ("gene surfing"). After that, drift slowly shuffled the rest down to ${fixed ? 'one' : fmt(l('lineages'))}. This is a likely story, not something the run proves: telling drift from selection would need more seeds.`,
+  ].filter(Boolean);
+  const end = { fixation: 'one founder line was left (fixation)', generations: 'it reached its generation limit', max_steps: 'it hit the step limit', extinction: 'the population went extinct' }[meta.end] || 'the snapshots end here';
+  const html = `<h2 id="sumtitle">What happened${meta.seed != null ? ' in seed ' + esc(meta.seed) : ''}</h2>
+    <p class="lede">${lede}</p>
+    <h4>What changed</h4><ul>${what.map((x) => `<li>${x}</li>`).join('')}</ul>
+    <h4>Probably why</h4><ul>${why.map((x) => `<li>${x}</li>`).join('')}</ul>
+    <p class="note">Stopped because ${end}. Numbers are for the whole population (${fmt(l('pop'))} at the end), not just the blobs on screen. One seed only: run a few before trusting a pattern.</p>
+    <div class="row"><button id="sumcopy" type="button">Copy summary</button><button id="sumclose" type="button" class="ghost">Close</button></div>`;
+  const tmp = document.createElement('div'); tmp.innerHTML = html.replace(/<li>/g, '<li>• ').replace(/<\/(p|li|h2|h4)>/g, '</$1>\n');
+  tmp.querySelector('.row').remove();
+  return { html, text: tmp.textContent.replace(/\n\s+/g, '\n').trim() };
+}
+function openSummary() {
+  const { html, text } = summary();
+  const box = $('sum'); box.innerHTML = html; box.hidden = false;
+  $('sumclose').addEventListener('click', () => { box.hidden = true; });
+  const cp = $('sumcopy');
+  if (cp) cp.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(text); cp.textContent = 'Copied'; } catch (_) { cp.textContent = 'Copy blocked here'; }
+  });
+  $('sumclose').focus({ preventScroll: true }); box.scrollTop = 0;
+}
+$('sumbtn').addEventListener('click', openSummary);
+addEventListener('keydown', (e) => { if (e.key === 'Escape') $('sum').hidden = true; });
+
+if (colorMode === 'lin') setColorMode('lin');
 await jump(Math.max(0, +(params.get('at') || 0)));
 setPlaying(playing);
 if (params.get('cam') === 'follow') $('cam').click();

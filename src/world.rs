@@ -16,6 +16,9 @@ pub struct Organism {
     pub energy: f64,
     pub age: u32,
     pub gen: u64,
+    /// Maternal lineage: the id of the founder this organism descends from through the parent that
+    /// initiated each mating (like mitochondrial DNA). Bookkeeping only; consumes no randomness.
+    pub lineage: u64,
     /// Trait values mapped to their biological ranges (see `grn::TRAIT_NAMES`).
     pub traits: [f64; N_TRAITS],
     /// Peak thermal efficiency implied by breadth (specialist–generalist trade-off).
@@ -48,6 +51,7 @@ fn build_organism(
     y: usize,
     energy: f64,
     gen: u64,
+    lineage: u64,
     cfg: &Config,
     chem: &Chemistry,
     temp: f64,
@@ -77,6 +81,7 @@ fn build_organism(
         energy,
         age: 0,
         gen,
+        lineage,
         traits,
         peak_eff,
         upkeep,
@@ -131,6 +136,7 @@ impl World {
                 0,
                 0.0,
                 0,
+                0,
                 &cfg,
                 &chem,
                 t_mid,
@@ -161,6 +167,7 @@ impl World {
                 y,
                 cfg.founder_energy,
                 0,
+                id,
                 &cfg,
                 &chem,
                 temp_col[x],
@@ -190,6 +197,26 @@ impl World {
             return 0.0;
         }
         self.orgs.iter().map(|o| o.gen as f64).sum::<f64>() / self.orgs.len() as f64
+    }
+
+    /// Number of distinct maternal lineages alive, and the most common one with its count.
+    pub fn lineage_counts(&self) -> (usize, u64, usize) {
+        let mut ids: Vec<u64> = self.orgs.iter().map(|o| o.lineage).collect();
+        ids.sort_unstable();
+        let (mut distinct, mut best, mut best_n, mut i) = (0, 0, 0, 0);
+        while i < ids.len() {
+            let mut j = i;
+            while j < ids.len() && ids[j] == ids[i] {
+                j += 1;
+            }
+            distinct += 1;
+            if j - i > best_n {
+                best_n = j - i;
+                best = ids[i];
+            }
+            i = j;
+        }
+        (distinct, best, best_n)
     }
 
     pub fn region_of(&self, x: usize) -> usize {
@@ -312,6 +339,7 @@ impl World {
                 by,
                 invest * cfg.birth_efficiency,
                 gen,
+                orgs[i].lineage,
                 cfg,
                 chem,
                 temp_col[bx],

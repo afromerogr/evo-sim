@@ -47,8 +47,13 @@ def main():
             "id": [s["id"][k] for k in keep], "x": [s["x"][k] for k in keep], "y": [s["y"][k] for k in keep],
             "opt": [s["opt"][k] for k in keep], "energy": [s["energy"][k] for k in keep], "res": res,
         })
+        if "lin" in s:
+            snaps[-1]["lin"] = [s["lin"][k] for k in keep]
     out = {"width": idx["width"], "height": idx["height"], "every": idx["every"], "temp": idx["temp"],
            "K": a.sample, "seed": idx["seed"], "snaps": snaps}
+    for key in ("stats", "until", "end", "n_founders"):  # narration + summary inputs (newer runs only)
+        if key in idx:
+            out[key] = idx[key]
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(out, separators=(",", ":")))
     shown = [len(s["id"]) for s in snaps]

@@ -121,6 +121,20 @@ About 1 in 100 organisms is shown (`?sample=K` to change), always the same ones 
 "Follow a blob" puts the camera on one organism.
 
 ```sh
-VIEWER=primer scripts/view.sh
+VIEWER=primer scripts/view.sh                       # first 300 generations
+UNTIL=fixation VIEWER=primer scripts/view.sh        # until one founder line takes over (~3 min to simulate)
 python3 scripts/bake_primer.py output/seed1-view viewer/data.json   # optional: a self-contained copy
 ```
+
+While it plays, captions name what is happening in evolutionary-biology terms (die-off, bottleneck, range
+expansion, local adaptation, cline, genome streamlining, lineage sorting, fixation…) and a field-notes
+panel logs each event. At the end (or with **Summary**) an executive summary lists what changed and the
+likely reasons, with a Copy button. "Color: lineage" colors blobs by founder instead of temperature.
+
+### Stop conditions
+
+`--until fixation` stops the run once every organism descends from a single founder through its maternal
+line (each newborn inherits the lineage of the parent that initiated mating, like mitochondrial DNA; this
+label never affects fitness). The generation and step caps still apply. `--sparse` thins snapshots out
+as a long run goes on. Snapshot indexes now carry whole-population stats per snapshot (`"stats"`),
+which the viewer narrates.
