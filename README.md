@@ -138,3 +138,11 @@ line (each newborn inherits the lineage of the parent that initiated mating, lik
 label never affects fitness). The generation and step caps still apply. `--sparse` thins snapshots out
 as a long run goes on. Snapshot indexes now carry whole-population stats per snapshot (`"stats"`),
 which the viewer narrates.
+
+## Where this is going
+
+The goal is a series of Primer-style videos, each built around one question with a surprising answer.
+Next: a seasons experiment (does a temperature that changes over time favor generalists or wanderers?),
+then speciation (can a gradient split one species into two once mate choice or hybrid costs exist?), more
+seeds per experiment, and visual polish such as showing mating and smarter camera moves. Details and
+results so far are in [CLAUDE.md](CLAUDE.md).

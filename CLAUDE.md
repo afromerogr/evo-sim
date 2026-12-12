@@ -23,6 +23,10 @@ cargo run --release -- --seed 1 --generations 300 --snapshots 10 --out output/se
 cargo test
 python3 scripts/plot_divergence.py output/seed1       # -> output/seed1/divergence.png
 scripts/view.sh [SEED] [GENERATIONS] [EVERY]          # sim + http.server + open 3D viewer
+VIEWER=primer scripts/view.sh                         # Primer-style blob viewer instead
+UNTIL=fixation VIEWER=primer scripts/view.sh          # run until one maternal lineage fixes (~3 min)
+cargo run --release -- --seed 1 --until fixation --snapshots 10 --sparse --out output/seed1-fixation
+python3 scripts/bake_primer.py output/seed1-fixation viewer/data.json   # self-contained viewer data
 ```
 
 ## Model
@@ -82,6 +86,14 @@ optimum tracks local temperature within 0.01 after ~100 generations (range expan
 genome streamlining (800 → ~330 bases, 16 → ~6 genes), dispersal collapse (0.25 → 0.014), earlier
 reproduction (threshold 24 → 13). Two runs with the same seed are byte-identical.
 
+Run to fixation (`--until fixation`, seed 1): maternal lineages 3,000 → 36 by gen 100 → 5 by gen ~1,700
+→ fixed (founder #2213) at gen 12,188 ≈ 122k steps, ~170 s, ~180 MB of sparse snapshots. Story: selection
+does the fast creative work (die-off to 1,193, range filled by gen ~43, opt–temperature correlation
+−0.03 → 0.99 by gen ~100, a thermal gene that 99% of founders lacked spreads to 93%, breadth rises to 0.30
+during expansion then specialises to 0.11); drift then slowly sorts the neutral maternal label. Fixation
+time is close to the neutral expectation for a uniparental marker (≈ 2 × number of "mothers" ≈ 11k
+generations). Still one species throughout: the cold/hot forms interbreed along the cline.
+
 ## Known limitations / next modelling issues
 - Thermal breadth runs to its lower bound (`breadth_min`): the environment is constant in time, so
   specialisation has no cost. Needs temporal variation (seasons, noise) to make the trade-off bite.
@@ -89,6 +101,10 @@ reproduction (threshold 24 → 13). Two runs with the same seed are byte-identic
   dynamics are mostly drift / mutation–selection balance around the optimum.
 - Alleles are whole gene sequences (homology-free); no F_ST, no neutral markers yet.
 - Mating is random among mature neighbours (no mate choice, no male cost); the initiator pays offspring cost.
+- An organism with no gene product bound to a trait's receptor gets exactly the middle of that trait's
+  range (sigmoid(0) = 0.5), e.g. thermal optimum exactly 0.000. 99% of founders start like this; ~7%
+  still are at fixation. Decide whether that default is biologically sensible.
+- No speciation is possible yet: nothing produces reproductive isolation (no mate choice, no hybrid cost).
 
 ## Code layout
 - `src/main.rs` — CLI, run loop
@@ -99,13 +115,36 @@ reproduction (threshold 24 → 13). Two runs with the same seed are byte-identic
 - `src/world.rs` — grid, organisms, ecology step
 - `src/stats.rs` — region statistics, CSV writers
 - `src/snapshot.rs` — `--snapshots N`: column-array JSON per snapshot + `snapshots/index.json`
-  (rewritten after each snapshot; organisms carry a stable `id` so the viewer can interpolate)
+  (rewritten after each snapshot; organisms carry a stable `id` so the viewer can interpolate, and `lin`,
+  their maternal lineage). The index carries per-snapshot whole-population `stats` (pop, occupied, corr,
+  mismatch, lineages, top_lineage, top_share, genome, dispersal, breadth, no_opt_gene), `until` and `end`.
+  `--sparse` grows the snapshot interval with the step count.
+- Lineage: `Organism::lineage` = founder id inherited from the mating initiator (maternal line).
+  Bookkeeping only — consumes no randomness, never affects fitness. `World::lineage_counts()`.
+- `lib.rs` — `run` (old signature) wraps `run_with(.., &RunOptions { snapshot_every, snapshot_sparse,
+  until })`; `Until::{Generations, Fixation}`, `EndReason` reported in `RunSummary.end`.
 - `viewer/index.html` — three.js (CDN) viewer; `scripts/view.sh` runs it
+- `viewer/primer.html` — Primer-style viewer: ~1 in K organisms (`?sample=K`, stable hash), blobs with
+  eyes, hops, births/deaths, food berries, follow-cam, lineage colouring. Narration captions, field notes
+  and the executive summary are built from the index `stats` (thresholds in `buildEvents()` / `summary()`).
+  Loads `?run=…` or a baked `data.json`.
+- `scripts/bake_primer.py` — bake a run into one sampled `data.json` for primer.html
 - `scripts/plot_divergence.py` — figures (csv + numpy + matplotlib only)
 
 ## Plan / roadmap
 - [x] v0.1: everything above; seed 1 runs 5,000 generations; divergence plot.
 - [ ] Neutral marker loci / proper homology tracking for F_ST and allele trajectories.
-- [ ] Lineage / phylogeny recording.
+- [x] Primer-style viewer with narration, field notes and executive summary.
+- [x] Maternal lineage tracking + `--until fixation` stop condition.
+- [ ] Lineage / phylogeny recording (full genealogy, not just the maternal founder label).
 - [ ] Temporal environmental change, multiple resources, predation.
 - [ ] Parallel replicate runner + summary statistics across seeds.
+
+### Next steps (Dec 2026; end goal = Primer-style YouTube videos: one question, surprising answer)
+1. **Seasons experiment** — temperature swings over time; do generalists or dispersers evolve? Likely the
+   first video's question. Also fixes the "breadth runs to its lower bound" limitation.
+2. **Speciation question** — add mate choice and/or hybrid costs; can the gradient split one species into
+   two? Strong later video.
+3. **Decide the 0.000 default** for unexpressed traits (see limitations).
+4. **Several seeds** per experiment so narration/summary describe patterns, not one run's luck.
+5. **Visual polish** — show mating (heart / bump), camera moves that ease in on births, deaths, fixation.
