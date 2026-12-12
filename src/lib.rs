@@ -4,10 +4,12 @@ pub mod config;
 pub mod genome;
 pub mod grn;
 pub mod rng;
+pub mod snapshot;
 pub mod stats;
 pub mod world;
 
 use config::Config;
+use snapshot::SnapshotWriter;
 use stats::Recorder;
 use std::io;
 use std::path::Path;
@@ -23,7 +25,9 @@ pub struct RunSummary {
 }
 
 /// Run one simulation, writing `config_used.toml`, `timeseries.csv` and `alleles.csv` into `out`.
-pub fn run(cfg: Config, seed: u64, out: &Path, verbose: bool) -> io::Result<RunSummary> {
+/// If `snapshot_every > 0`, also write viewer snapshots to `out/snapshots/` every that many steps
+/// (snapshots only read the world: they never change the simulation's results).
+pub fn run(cfg: Config, seed: u64, out: &Path, verbose: bool, snapshot_every: u64) -> io::Result<RunSummary> {
     std::fs::create_dir_all(out)?;
     std::fs::write(
         out.join("config_used.toml"),
@@ -34,6 +38,13 @@ pub fn run(cfg: Config, seed: u64, out: &Path, verbose: bool) -> io::Result<RunS
     let mut world = World::new(cfg, seed);
     let mut rec = Recorder::new(out)?;
     rec.sample(&world)?;
+    let mut snaps = if snapshot_every > 0 {
+        let mut w = SnapshotWriter::new(out, snapshot_every, seed)?;
+        w.write(&world)?;
+        Some(w)
+    } else {
+        None
+    };
     let interval = world.cfg.sample_interval;
     let mut extinct = false;
     loop {
@@ -43,6 +54,11 @@ pub fn run(cfg: Config, seed: u64, out: &Path, verbose: bool) -> io::Result<RunS
         let done = pop == 0 || gen >= world.cfg.target_generations || world.step >= world.cfg.max_steps;
         if world.step % interval == 0 || done {
             rec.sample(&world)?;
+        }
+        if let Some(w) = snaps.as_mut() {
+            if w.due(world.step) || done {
+                w.write(&world)?;
+            }
         }
         if verbose && world.step % 1000 == 0 {
             eprintln!("step {:>7}  gen {:>8.1}  pop {:>6}  {:>6.1}s",

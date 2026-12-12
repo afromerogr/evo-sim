@@ -69,6 +69,27 @@ python3 scripts/plot_divergence.py output/seed1    # writes output/seed1/diverge
 
 `--zoom G` sets how many generations the early-phase panel shows (default 300).
 
+## 3D viewer
+
+Watch a run in the browser: the grid is a 3D terrain colored by temperature (blue cold, red hot), and
+its height shows the food left in each cell. Organisms are glowing blobs colored by their thermal
+optimum and sized by stored energy, animated smoothly between snapshots.
+
+```sh
+scripts/view.sh               # seed 1, first 300 generations (the colonization), opens your browser
+scripts/view.sh 7 500 20      # seed 7, 500 generations, a snapshot every 20 steps
+```
+
+The script runs the simulation with `--snapshots`, serves the repository with
+`python3 -m http.server` on 127.0.0.1 and opens `viewer/index.html`. three.js is loaded from a CDN,
+so the browser needs internet access. Controls: drag to orbit, right-drag to pan, scroll to zoom,
+space or the button to play/pause, a speed slider and a timeline.
+
+Snapshots can also be written by any run: `--snapshots N` saves compact JSON every N steps to
+`<out>/snapshots/` (positions, thermal optimum, energy and genome length per organism, plus the food
+grid). They never change the simulation's results. A full 5,000-generation run every 50 steps is about
+270 MB, so prefer short runs or a large N.
+
 ## Results: seed 1, default config
 
 - The run reaches 5,000 generations (about 48,600 steps) in roughly 48 seconds on one core. The

@@ -8,6 +8,8 @@ use crate::rng::Rng;
 
 #[derive(Clone, Debug)]
 pub struct Organism {
+    /// Unique, never reused (bookkeeping only; consumes no randomness).
+    pub id: u64,
     pub genome: [Vec<u8>; 2],
     pub x: usize,
     pub y: usize,
@@ -40,6 +42,7 @@ impl Organism {
 
 /// Develop a new organism from its genome.
 fn build_organism(
+    id: u64,
     genome: [Vec<u8>; 2],
     x: usize,
     y: usize,
@@ -67,6 +70,7 @@ fn build_organism(
         + cfg.cost_per_base * (genome[0].len() + genome[1].len()) as f64
         + cfg.expression_cost * dev.total_expression;
     Organism {
+        id,
         genome,
         x,
         y,
@@ -90,6 +94,7 @@ pub struct World {
     pub temp_col: Vec<f64>,
     pub orgs: Vec<Organism>,
     pub step: u64,
+    next_id: u64,
     gene_buf: Vec<Gene>,
     // Scratch buffers reused every step.
     order: Vec<usize>,
@@ -120,6 +125,7 @@ impl World {
                 seq[p..p + PROMOTER.len()].copy_from_slice(&PROMOTER);
             }
             let o = build_organism(
+                0,
                 [seq.clone(), seq.clone()],
                 0,
                 0,
@@ -141,7 +147,7 @@ impl World {
         let span = ((cfg.founder_spread * w as f64).round() as usize).clamp(1, w);
         let x0 = (w - span) / 2;
         let mut orgs = Vec::with_capacity(cfg.n_founders * 2);
-        for _ in 0..cfg.n_founders {
+        for id in 0..cfg.n_founders as u64 {
             let mut h0 = ancestor.clone();
             let mut h1 = ancestor.clone();
             genome::mutate(&mut h0, &cfg, &mut rng);
@@ -149,6 +155,7 @@ impl World {
             let x = x0 + rng.below(span);
             let y = rng.below(h);
             orgs.push(build_organism(
+                id,
                 [h0, h1],
                 x,
                 y,
@@ -166,6 +173,7 @@ impl World {
             temp_col,
             orgs,
             step: 0,
+            next_id: cfg.n_founders as u64,
             gene_buf,
             order: Vec::new(),
             cell_start: vec![0; w * h + 1],
@@ -198,6 +206,7 @@ impl World {
             resource,
             temp_col,
             orgs,
+            next_id,
             gene_buf,
             order,
             cell_start,
@@ -297,6 +306,7 @@ impl World {
             let by = (oy as isize + rng.below(3) as isize - 1).rem_euclid(h as isize) as usize;
             let gen = orgs[i].gen.max(orgs[m].gen) + 1;
             births.push(build_organism(
+                *next_id,
                 [g0, g1],
                 bx,
                 by,
@@ -307,6 +317,7 @@ impl World {
                 temp_col[bx],
                 gene_buf,
             ));
+            *next_id += 1;
         }
         orgs.extend(births);
     }

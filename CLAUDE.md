@@ -19,8 +19,10 @@ Research-grade digital evolution: Rust core (zero dependencies), Python/matplotl
 cargo run --release -- --seed 1                       # full run, config/default.toml
 cargo run --release -- --seed 1 --generations 200     # quick run
 cargo run --release -- --seed 2 --config my.toml --out output/test
+cargo run --release -- --seed 1 --generations 300 --snapshots 10 --out output/seed1-view
 cargo test
 python3 scripts/plot_divergence.py output/seed1       # -> output/seed1/divergence.png
+scripts/view.sh [SEED] [GENERATIONS] [EVERY]          # sim + http.server + open 3D viewer
 ```
 
 ## Model
@@ -96,6 +98,9 @@ reproduction (threshold 24 → 13). Two runs with the same seed are byte-identic
 - `src/grn.rs` — gene parsing, development, traits
 - `src/world.rs` — grid, organisms, ecology step
 - `src/stats.rs` — region statistics, CSV writers
+- `src/snapshot.rs` — `--snapshots N`: column-array JSON per snapshot + `snapshots/index.json`
+  (rewritten after each snapshot; organisms carry a stable `id` so the viewer can interpolate)
+- `viewer/index.html` — three.js (CDN) viewer; `scripts/view.sh` runs it
 - `scripts/plot_divergence.py` — figures (csv + numpy + matplotlib only)
 
 ## Plan / roadmap

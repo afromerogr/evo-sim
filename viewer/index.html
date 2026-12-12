@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>evo-sim · 3D viewer</title>
+<!--
+  3D viewer for evo-sim snapshots. Serve the repository root over HTTP and open
+  /viewer/?run=output/<run-dir>   (scripts/view.sh does all of this).
+  URL parameters: run=<dir with snapshots/>, at=<snapshot index to start at>, paused=1
+-->
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: rgba(17, 21, 29, 0.82);
+    --line: rgba(255, 255, 255, 0.08);
+    --text: #efefef;
+    --text-2: #9c9c9c;
+    --accent: #338ced;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  #app { position: fixed; inset: 0; }
+  .panel { position: fixed; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 14px 16px; backdrop-filter: blur(6px); }
+  #hud { top: 16px; left: 16px; width: 290px; }
+  .title { color: var(--text-2); font-size: 12px; letter-spacing: 0.02em; }
+  .title b { color: var(--text); font-weight: 600; }
+  .gen-label { margin-top: 10px; color: var(--text-2); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+  #gen { font-size: 40px; font-weight: 600; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .meta { color: var(--text-2); font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .controls { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 7px 14px;
+    font: inherit; font-weight: 600; cursor: pointer; min-width: 78px; }
+  button:hover { filter: brightness(1.1); }
+  button:focus-visible, input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .speed { display: flex; flex-direction: column; flex: 1; color: var(--text-2); font-size: 11px; }
+  .speed span { color: var(--text); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .timeline { margin-top: 12px; }
+  .timeline-label { display: flex; justify-content: space-between; color: var(--text-2); font-size: 11px; }
+  #status { margin-top: 8px; min-height: 1em; color: var(--text-2); font-size: 11px; }
+  #legend { bottom: 16px; left: 16px; width: 290px; }
+  .ltitle { font-size: 12px; margin-bottom: 6px; }
+  .bar { height: 10px; border-radius: 5px; }
+  .ticks { display: flex; justify-content: space-between; color: var(--text-2); font-size: 11px; margin-top: 3px; }
+  .lnote { color: var(--text-2); font-size: 11px; margin-top: 10px; }
+  .lnote b { color: var(--text); font-weight: 500; }
+  #help { bottom: 16px; right: 16px; color: var(--text-2); font-size: 11px; padding: 8px 12px; }
+  #error { top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: 560px; font-size: 14px; }
+  #error code { background: rgba(255,255,255,0.08); padding: 1px 5px; border-radius: 4px; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="hud" class="panel">
+  <div class="title"><b>evo-sim</b> · <span id="runname"></span></div>
+  <div class="gen-label">generation</div>
+  <div id="gen">–</div>
+  <div class="meta"><span id="step">step –</span> · <span id="pop">– organisms</span></div>
+  <div class="controls">
+    <button id="play" type="button">Pause</button>
+    <label class="speed">speed <span id="speedval"></span>
+      <input id="speed" type="range" min="0" max="100" value="67" aria-label="playback speed">
+    </label>
+  </div>
+  <div class="timeline">
+    <div class="timeline-label"><span>timeline</span><span id="tlpos"></span></div>
+    <input id="timeline" type="range" min="0" max="0" value="0" aria-label="timeline">
+  </div>
+  <div id="status"></div>
+</div>
+
+<div id="legend" class="panel">
+  <div class="ltitle">Organism color: thermal optimum</div>
+  <div class="bar" id="optbar"></div>
+  <div class="ticks"><span>−1 · cold-adapted</span><span>0</span><span>+1 · hot-adapted</span></div>
+  <div class="lnote">
+    <b>Ground color</b>: local temperature, same scale (cold left, hot right).
+    A blob that matches the ground beneath it is adapted to where it lives.<br>
+    <b>Ground height</b>: food left in the cell. <b>Blob size</b>: stored energy.
+  </div>
+</div>
+
+<div id="help" class="panel">drag: orbit · right-drag: pan · wheel: zoom · space: play/pause</div>
+<div id="error" class="panel" hidden></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ---------------------------------------------------------------- setup & data loading
+const params = new URLSearchParams(location.search);
+const RUN = (params.get('run') || 'output/seed1-view').replace(/^\/+|\/+$/g, '');
+const BASE = new URL('/' + RUN + '/snapshots/', location.origin).href;
+document.getElementById('runname').textContent = RUN.split('/').pop();
+
+const $ = (id) => document.getElementById(id);
+function fail(html) { const e = $('error'); e.innerHTML = html; e.hidden = false; }
+
+if (location.protocol === 'file:') {
+  fail('This page must be served over HTTP. From the repository root run <code>scripts/view.sh</code>.');
+  throw new Error('file:// not supported');
+}
+
+let index;
+try {
+  const r = await fetch(BASE + 'index.json', { cache: 'no-store' });
+  if (!r.ok) throw new Error(r.status);
+  index = await r.json();
+} catch (e) {
+  fail(`No snapshots found at <code>${RUN}/snapshots/</code>.<br><br>Create them with<br>
+    <code>cargo run --release -- --seed 1 --generations 300 --snapshots 10 --out ${RUN}</code><br>
+    or just run <code>scripts/view.sh</code>.`);
+  throw e;
+}
+const W = index.width, H = index.height;
+const HS = 4.0;            // terrain height (world units) of a full cell of food
+const BLOB_LIFT = 0.45;    // blobs float this far above the ground
+
+// Display height: food per cell averaged over its 3x3 neighbourhood (x clamped, y wraps), so grazing
+// reads as a smooth surface instead of per-cell spikes. Purely visual; the data is not altered.
+function smoothHeight(res) {
+  const out = new Float32Array(W * H), k = HS / index.resource_max;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let sum = 0, n = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = x + dx; if (xx < 0 || xx >= W) continue;
+      const yy = (y + dy + H) % H; sum += res[yy * W + xx]; n++;
+    }
+    out[y * W + x] = (sum / n) * k;
+  }
+  return out;
+}
+const cache = new Map();   // snapshot index -> Promise<snapshot>
+function load(i) {
+  if (!cache.has(i)) {
+    const step = index.steps[i];
+    const name = 's' + String(step).padStart(7, '0') + '.json';
+    cache.set(i, fetch(BASE + name).then((r) => {
+      if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+      return r.json();
+    }).then((s) => {
+      s.hgt = smoothHeight(s.resource);
+      s.idIndex = new Map();
+      for (let k = 0; k < s.id.length; k++) s.idIndex.set(s.id[k], k);
+      return s;
+    }));
+  }
+  return cache.get(i);
+}
+const loaded = new Map();  // resolved snapshots
+async function get(i) { const s = await load(i); loaded.set(i, s); return s; }
+function prefetch(from) {
+  for (let i = from; i < Math.min(from + 8, index.steps.length); i++) get(i).catch(() => {});
+  for (const k of [...cache.keys()]) if (k < from - 4 || k > from + 14) { cache.delete(k); loaded.delete(k); }
+}
+
+// ---------------------------------------------------------------- colors
+// Diverging cold -> neutral -> hot. Blobs use the bright (dark-surface) steps; the ground the deep steps.
+const OPT_STOPS = [[-1, '#3d8ff0'], [-0.5, '#8cc2f7'], [0, '#b4b4b4'], [0.5, '#f5a3a3'], [1, '#eb4f50']];
+const GROUND_STOPS = [[-1, '#1757ac'], [0, '#4a4a4a'], [1, '#b3262a']];
+function srgb(hex) { const c = new THREE.Color(hex); const o = { r: 0, g: 0, b: 0 }; c.getRGB(o, THREE.SRGBColorSpace); return [o.r, o.g, o.b]; }
+function scale(stops) {
+  const s = stops.map(([v, h]) => [v, srgb(h)]);
+  return (v, out, o = 0) => {
+    v = Math.max(s[0][0], Math.min(s[s.length - 1][0], v));
+    let k = 0; while (k < s.length - 2 && v > s[k + 1][0]) k++;
+    const [v0, c0] = s[k], [v1, c1] = s[k + 1], f = (v - v0) / (v1 - v0);
+    out[o] = c0[0] + (c1[0] - c0[0]) * f; out[o + 1] = c0[1] + (c1[1] - c0[1]) * f; out[o + 2] = c0[2] + (c1[2] - c0[2]) * f;
+  };
+}
+const optColor = scale(OPT_STOPS), groundColor = scale(GROUND_STOPS);
+const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+$('optbar').style.background = `linear-gradient(90deg, ${OPT_STOPS.map(([v, h]) => `${h} ${(v + 1) * 50}%`).join(', ')})`;
+
+// ---------------------------------------------------------------- scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+$('app').appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#0b0e14');
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.5, 1000);
+camera.position.set(0, 0.78 * W, 0.5 * W);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(0, 0, 0);
+controls.minDistance = 10; controls.maxDistance = 3 * W;
+controls.maxPolarAngle = Math.PI * 0.48;
+scene.add(new THREE.HemisphereLight(0xc8d8ff, 0x101010, 1.4));
+const sun = new THREE.DirectionalLight(0xffffff, 1.8); sun.position.set(-0.3 * W, W, 0.4 * W); scene.add(sun);
+
+// Terrain: one vertex per cell centre.
+const tGeo = new THREE.BufferGeometry();
+const tPos = new Float32Array(W * H * 3), tCol = new Float32Array(W * H * 3);
+const tmp = [0, 0, 0];
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const i = y * W + x;
+  tPos[i * 3] = x - W / 2 + 0.5; tPos[i * 3 + 2] = y - H / 2 + 0.5;
+  groundColor(index.temp[x], tmp);
+  for (let c = 0; c < 3; c++) tCol[i * 3 + c] = toLinear(tmp[c] * 0.8);
+}
+const tIdx = [];
+for (let y = 0; y < H - 1; y++) for (let x = 0; x < W - 1; x++) {
+  const a = y * W + x, b = a + 1, c = a + W, d = c + 1;
+  tIdx.push(a, c, b, b, c, d);
+}
+tGeo.setIndex(tIdx);
+tGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3).setUsage(THREE.DynamicDrawUsage));
+tGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3));
+const terrain = new THREE.Mesh(tGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 }));
+scene.add(terrain);
+const plinth = new THREE.Mesh(new THREE.BoxGeometry(W - 1, 1.2, H - 1), new THREE.MeshStandardMaterial({ color: '#141922', roughness: 1 }));
+plinth.position.y = -0.62; scene.add(plinth);
+
+// Organisms: soft additive sprites; position/colour/size/alpha interpolated on the GPU.
+const uniforms = { uT: { value: 0 }, uScale: { value: 1 } };
+const blobMat = new THREE.ShaderMaterial({
+  uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: /* glsl */`
+    attribute vec3 aPosB; attribute vec3 aColA; attribute vec3 aColB;
+    attribute float aSizeA; attribute float aSizeB; attribute float aAlphaA; attribute float aAlphaB;
+    uniform float uT; uniform float uScale;
+    varying vec3 vCol; varying float vAlpha;
+    void main() {
+      vec3 p = mix(position, aPosB, uT);
+      vCol = mix(aColA, aColB, uT);
+      vAlpha = mix(aAlphaA, aAlphaB, uT);
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_PointSize = mix(aSizeA, aSizeB, uT) * uScale / -mv.z;
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: /* glsl */`
+    varying vec3 vCol; varying float vAlpha;
+    void main() {
+      vec2 p = gl_PointCoord * 2.0 - 1.0;
+      float d2 = dot(p, p);
+      if (d2 > 1.0) discard;
+      float halo = exp(-d2 * 4.0) - exp(-4.0);
+      float core = exp(-d2 * 22.0);
+      vec3 c = vCol * halo * 0.26 + mix(vCol, vec3(1.0), 0.12) * core * 0.55;
+      gl_FragColor = vec4(c, vAlpha);
+    }`,
+});
+const bGeo = new THREE.BufferGeometry();
+let cap = 0;
+const ATTRS = { position: 3, aPosB: 3, aColA: 3, aColB: 3, aSizeA: 1, aSizeB: 1, aAlphaA: 1, aAlphaB: 1 };
+function ensureCapacity(n) {
+  if (n <= cap) return;
+  cap = Math.ceil(n * 1.3);
+  for (const [name, k] of Object.entries(ATTRS)) {
+    bGeo.setAttribute(name, new THREE.BufferAttribute(new Float32Array(cap * k), k).setUsage(THREE.DynamicDrawUsage));
+  }
+}
+const blobs = new THREE.Points(bGeo, blobMat);
+blobs.frustumCulled = false;
+scene.add(blobs);
+
+function hash(id) {  // deterministic per-organism jitter inside its cell
+  let h = (id * 2654435761) >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; h ^= h >>> 13; return h >>> 0;
+}
+const JIT = 0.76;
+function place(s, k, out, o) {
+  const x = s.x[k], y = s.y[k], h = hash(s.id[k]);
+  out[o] = x - W / 2 + 0.5 + ((h & 1023) / 1023 - 0.5) * JIT;
+  out[o + 2] = y - H / 2 + 0.5 + (((h >>> 10) & 1023) / 1023 - 0.5) * JIT;
+  out[o + 1] = s.hgt[y * W + x] + BLOB_LIFT;
+}
+const size = (e) => 0.55 + 1.05 * Math.sqrt(Math.max(0, Math.min(e, 40)) / 40);
+
+// Build the A -> B transition: survivors move, deaths fade out in place, births fade in.
+let A = null, B = null;
+function buildTransition(a, b) {
+  A = a; B = b;
+  ensureCapacity(a.id.length + b.id.length);
+  const g = bGeo.attributes;
+  const pA = g.position.array, pB = g.aPosB.array, cA = g.aColA.array, cB = g.aColB.array;
+  const sA = g.aSizeA.array, sB = g.aSizeB.array, aA = g.aAlphaA.array, aB = g.aAlphaB.array;
+  const usedB = new Uint8Array(b.id.length);
+  let n = 0;
+  for (let i = 0; i < a.id.length; i++, n++) {
+    const j = b.idIndex.get(a.id[i]);
+    place(a, i, pA, n * 3); optColor(a.opt[i], cA, n * 3);
+    sA[n] = size(a.energy[i]); aA[n] = 1;
+    if (j !== undefined && Math.abs(b.y[j] - a.y[i]) <= H / 2) {  // survivor (not wrapping the torus)
+      usedB[j] = 1;
+      place(b, j, pB, n * 3); optColor(b.opt[j], cB, n * 3);
+      sB[n] = size(b.energy[j]); aB[n] = 1;
+    } else {                                                        // death
+      pB[n * 3] = pA[n * 3]; pB[n * 3 + 1] = pA[n * 3 + 1] - 0.3; pB[n * 3 + 2] = pA[n * 3 + 2];
+      cB[n * 3] = cA[n * 3]; cB[n * 3 + 1] = cA[n * 3 + 1]; cB[n * 3 + 2] = cA[n * 3 + 2];
+      sB[n] = sA[n] * 0.4; aB[n] = 0;
+    }
+  }
+  for (let j = 0; j < b.id.length; j++) {
+    if (usedB[j]) continue;                                         // birth
+    place(b, j, pB, n * 3); optColor(b.opt[j], cB, n * 3);
+    pA[n * 3] = pB[n * 3]; pA[n * 3 + 1] = pB[n * 3 + 1] - 0.3; pA[n * 3 + 2] = pB[n * 3 + 2];
+    cA[n * 3] = cB[n * 3]; cA[n * 3 + 1] = cB[n * 3 + 1]; cA[n * 3 + 2] = cB[n * 3 + 2];
+    sB[n] = size(b.energy[j]); sA[n] = sB[n] * 0.3; aA[n] = 0; aB[n] = 1;
+    n++;
+  }
+  for (const name of Object.keys(ATTRS)) g[name].needsUpdate = true;
+  bGeo.setDrawRange(0, n);
+}
+
+function updateTerrain(t) {
+  const ha = A.hgt, hb = B.hgt;
+  for (let i = 0; i < W * H; i++) tPos[i * 3 + 1] = ha[i] + (hb[i] - ha[i]) * t;
+  tGeo.attributes.position.needsUpdate = true;
+  tGeo.computeVertexNormals();
+}
+
+// ---------------------------------------------------------------- playback
+let cur = 0, t = 0;
+let playing = params.get('paused') !== '1';
+let busy = false;
+const speedFromSlider = (v) => 0.25 * Math.pow(2, (v / 100) * 6);   // 0.25 .. 16 snapshots/s
+let sps = speedFromSlider(+$('speed').value);
+function showSpeed() {
+  const genPerSec = sps * index.every / 10;   // ~10 steps per generation in the default config
+  $('speedval').textContent = `${sps < 1 ? sps.toFixed(2) : sps.toFixed(1)} snapshots/s`;
+  $('speed').title = `≈ ${genPerSec.toFixed(1)} generations per second`;
+}
+showSpeed();
+$('speed').addEventListener('input', (e) => { sps = speedFromSlider(+e.target.value); showSpeed(); });
+
+function setPlaying(p) {
+  playing = p;
+  $('play').textContent = p ? 'Pause' : (cur >= index.steps.length - 2 && t >= 1 ? 'Replay' : 'Play');
+}
+$('play').addEventListener('click', () => {
+  if (!playing && cur >= index.steps.length - 2 && t >= 1) jump(0);
+  setPlaying(!playing);
+});
+addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); $('play').click(); } });
+
+const timeline = $('timeline');
+function syncTimeline() { timeline.max = String(index.steps.length - 1); }
+timeline.addEventListener('input', () => jump(+timeline.value));
+
+async function jump(i) {
+  i = Math.max(0, Math.min(i, index.steps.length - 2));
+  busy = true;
+  try {
+    const [a, b] = await Promise.all([get(i), get(i + 1)]);
+    cur = i; t = 0; buildTransition(a, b); prefetch(i);
+  } catch (e) { $('status').textContent = 'load error: ' + e.message; }
+  busy = false;
+}
+
+// When the run is still being written, pick up new snapshots.
+let lastIndexPoll = 0;
+async function pollIndex(now) {
+  if (now - lastIndexPoll < 3000) return;
+  lastIndexPoll = now;
+  try {
+    const r = await fetch(BASE + 'index.json', { cache: 'no-store' });
+    const next = await r.json();
+    if (next.steps.length > index.steps.length) { index.steps = next.steps; syncTimeline(); }
+  } catch (_) { /* keep going */ }
+}
+
+function updateHud() {
+  const lerp = (a, b) => a + (b - a) * t;
+  $('gen').textContent = Math.round(lerp(A.generation, B.generation)).toLocaleString('en-US');
+  $('step').textContent = 'step ' + Math.round(lerp(A.step, B.step)).toLocaleString('en-US');
+  $('pop').textContent = Math.round(lerp(A.pop, B.pop)).toLocaleString('en-US') + ' organisms';
+  $('tlpos').textContent = `${cur + (t >= 0.5 ? 2 : 1)} / ${index.steps.length}`;
+  if (document.activeElement !== timeline) timeline.value = String(cur);
+}
+
+function resize() {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  uniforms.uScale.value = (renderer.domElement.height) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+}
+addEventListener('resize', resize);
+resize();
+
+const clock = new THREE.Clock();
+function frame(now) {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (A && !busy && playing) {
+    t += dt * sps;
+    while (t >= 1) {
+      const atEnd = cur >= index.steps.length - 2;
+      if (atEnd) { t = 1; pollIndex(now); if (cur >= index.steps.length - 2) { setPlaying(false); } break; }
+      const next = loaded.get(cur + 2);
+      if (!next) { t = 1; $('status').textContent = 'loading…'; get(cur + 2).catch(() => {}); break; }
+      $('status').textContent = '';
+      cur += 1; t -= 1;
+      buildTransition(B, next);
+      prefetch(cur);
+    }
+  }
+  if (A) { uniforms.uT.value = t; updateTerrain(t); updateHud(); }
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+syncTimeline();
+if (index.steps.length < 2) {
+  fail('Only one snapshot so far — run the simulation longer (or wait: the page will not refresh itself until it has two).');
+} else {
+  await jump(Math.max(0, +(params.get('at') || 0)));
+  setPlaying(playing);
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
